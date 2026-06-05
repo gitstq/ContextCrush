@@ -1,0 +1,171 @@
+"""
+Utility functions for ContextCrush.
+"""
+
+import re
+from typing import Dict, List, Tuple
+
+
+# Approximate token estimation (1 token ≈ 4 chars for English, 2-3 for CJK)
+def estimate_tokens(text: str) -> int:
+    """
+    Estimate the number of tokens in the text.
+    Uses a hybrid approach: ~4 chars per token for ASCII, ~2 for CJK.
+    """
+    if not text:
+        return 0
+
+    # Count CJK characters
+    cjk_pattern = re.compile(r'[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]')
+    cjk_chars = len(cjk_pattern.findall(text))
+    ascii_chars = len(text) - cjk_chars
+
+    # CJK: ~2 chars/token, ASCII: ~4 chars/token
+    return max(1, int(cjk_chars / 2 + ascii_chars / 4))
+
+
+def calculate_savings(
+    original_tokens: int,
+    compressed_tokens: int
+) -> Dict[str, float]:
+    """Calculate savings statistics."""
+    saved = original_tokens - compressed_tokens
+    return {
+        "original_tokens": original_tokens,
+        "compressed_tokens": compressed_tokens,
+        "tokens_saved": saved,
+        "savings_percentage": (saved / original_tokens * 100) if original_tokens > 0 else 0.0,
+        "compression_ratio": compressed_tokens / original_tokens if original_tokens > 0 else 1.0,
+    }
+
+
+def truncate_text(text: str, max_tokens: int, suffix: str = "...") -> str:
+    """Truncate text to approximately max_tokens."""
+    if estimate_tokens(text) <= max_tokens:
+        return text
+
+    # Binary search for the right length
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high) // 2
+        truncated = text[:mid]
+        if estimate_tokens(truncated) <= max_tokens:
+            low = mid + 1
+        else:
+            high = mid
+
+    result = text[:low - 1].rstrip()
+    return result + suffix
+
+
+def deduplicate_lines(lines: List[str], similarity_threshold: float = 0.9) -> List[str]:
+    """
+    Remove near-duplicate lines from a list.
+    Uses simple string similarity.
+    """
+    if not lines:
+        return []
+
+    result = [lines[0]]
+    for line in lines[1:]:
+        is_duplicate = False
+        for existing in result[-20:]:  # Check against last 20 lines
+            if _line_similarity(line, existing) >= similarity_threshold:
+                is_duplicate = True
+                break
+        if not is_duplicate:
+            result.append(line)
+    return result
+
+
+def _line_similarity(a: str, b: str) -> float:
+    """Calculate simple similarity between two lines."""
+    if a == b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+
+    # Normalize
+    a_norm = re.sub(r'\s+', ' ', a.strip().lower())
+    b_norm = re.sub(r'\s+', ' ', b.strip().lower())
+
+    if a_norm == b_norm:
+        return 1.0
+
+    # Jaccard similarity on words
+    a_words = set(a_norm.split())
+    b_words = set(b_norm.split())
+
+    if not a_words or not b_words:
+        return 0.0
+
+    intersection = len(a_words & b_words)
+    union = len(a_words | b_words)
+
+    return intersection / union if union > 0 else 0.0
+
+
+def extract_key_sentences(text: str, num_sentences: int = 5) -> List[str]:
+    """
+    Extract the most important sentences using a simple scoring algorithm.
+    """
+    if not text:
+        return []
+
+    # Split into sentences
+    sentence_pattern = re.compile(r'[^.!?。！？\n]+[.!?。！？\n]*')
+    sentences = sentence_pattern.findall(text)
+    sentences = [s.strip() for s in sentences if len(s.strip()) > 10]
+
+    if len(sentences) <= num_sentences:
+        return sentences
+
+    # Score sentences based on word frequency
+    word_freq: Dict[str, int] = {}
+    for sentence in sentences:
+        words = re.findall(r'\b\w+\b', sentence.lower())
+        for word in words:
+            if len(word) > 2:
+                word_freq[word] = word_freq.get(word, 0) + 1
+
+    # Score each sentence
+    sentence_scores: List[Tuple[str, float]] = []
+    for sentence in sentences:
+        words = re.findall(r'\b\w+\b', sentence.lower())
+        score = sum(word_freq.get(word, 0) for word in words if len(word) > 2)
+        # Boost sentences with numbers, quotes, or key indicators
+        if re.search(r'\d+', sentence):
+            score *= 1.2
+        if re.search(r'["\']', sentence):
+            score *= 1.1
+        sentence_scores.append((sentence, score / max(len(words), 1)))
+
+    # Sort by score and pick top sentences, preserving original order
+    top_sentences = sorted(sentence_scores, key=lambda x: x[1], reverse=True)[:num_sentences]
+    top_set = {s[0] for s in top_sentences}
+
+    return [s for s in sentences if s in top_set][:num_sentences]
+
+
+def compress_whitespace(text: str) -> str:
+    """Compress multiple whitespace characters into single spaces."""
+    return re.sub(r'[ \t]+', ' ', re.sub(r'\n{3,}', '\n\n', text))
+
+
+def remove_boilerplate(text: str) -> str:
+    """Remove common boilerplate patterns from text."""
+    patterns = [
+        r'Copyright \d{4}.*?(?=\n|$)',
+        r'All rights reserved.*?(?=\n|$)',
+        r'This file is part of.*?(?=\n|$)',
+        r'Licensed under.*?(?=\n\n|\Z)',
+        r'Generated by.*?(?=\n|$)',
+        r'DO NOT EDIT.*?(?=\n|$)',
+        r'Auto-generated.*?(?=\n|$)',
+    ]
+
+    result = text
+    for pattern in patterns:
+        result = re.sub(pattern, '', result, flags=re.IGNORECASE)
+
+    return result

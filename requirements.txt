@@ -1,0 +1,3 @@
+# ContextCrush - Zero Dependencies
+# This package has no external dependencies
+# Pure Python standard library only
